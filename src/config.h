@@ -57,10 +57,18 @@ struct Config {
     // [Movement] 1.1.0
     uint64_t min_air_ms = 250;  // a landing plays after at least this long in the air
 
-    // [Rain] 1.1.0
-    int rain_min_ms = 100;          // the random pause between two splashes
-    int rain_max_ms = 500;
-    bool rain_outdoors_only = true; // ENTITY::IS_ACTOR_OUTDOORS
+    // [Rain] 1.2.0: one loop event (Rain_Splash)
+    int rain_loop_interval_ms = 0;   // playLoop's pause between two repetitions of the event
+    uint64_t rain_debounce_ms = 1000;  // rain on / off only after the change held this long
+    bool rain_outdoors_only = true;  // ENTITY::IS_ACTOR_OUTDOORS
+
+    // [Deadeye] 1.2.0
+    // 1.2.1: the game's Dead Eye heartbeat (measured): the first beat at the start, then every 1360 ms down to half the
+    // meter, then faster in a straight line to 550 ms at an empty meter
+    uint64_t deadeye_pulse_slow_ms = 1360;
+    uint64_t deadeye_pulse_fast_ms = 550;
+    float deadeye_speed_up_below = 0.5f;     // share of the meter
+    uint64_t deadeye_full_drain_ms = 19700;  // a full meter's drain in real time (used when the meter can't be read)
 };
 
 // Loads the ini from `dir` (the plugin folder) and resolves the hand. Missing keys keep their defaults.

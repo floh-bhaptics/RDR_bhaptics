@@ -18,7 +18,9 @@ bool connected();  // the player's websocket is up (a cheap atomic read in the S
 
 // Queue a workspace event. angle_x: degrees around the body (0 front), offset_y: -0.5 .. 0.5 (up / down).
 void play(const char* event, float intensity = 1.0f, float duration = 1.0f, float angle_x = 0.0f, float offset_y = 0.0f);
-void stop(const char* event);
+// Queue a looping event (the SDK's playLoop): played max_count times, interval_ms apart, until stop(event).
+void play_loop(const char* event, float intensity, int interval_ms, int max_count);
+void stop(const char* event);  // stops every running instance of the event (the SDK's stopByEventId), a loop too
 void stop_all();
 
 }  // namespace rdrbh::haptics

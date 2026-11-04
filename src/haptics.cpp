@@ -30,16 +30,19 @@ struct Api {
     decltype(&::wsIsConnected) ws_is_connected = nullptr;
     decltype(&::playParam) play_param = nullptr;
     decltype(&::stopByEventId) stop_by_event_id = nullptr;
+    decltype(&::playLoop) play_loop = nullptr;  // 1.2.0: the rain
     decltype(&::stopAll) stop_all = nullptr;
     ShutdownFn shutdown = nullptr;  // optional
 };
 
-enum class Op { Play, Stop, StopAll, Quit };
+enum class Op { Play, PlayLoop, Stop, StopAll, Quit };
 
 struct Command {
     Op op;
     std::string event;
     float intensity, duration, angle_x, offset_y;
+    int interval = 0;   // PlayLoop: ms between repetitions
+    int max_count = 0;  // PlayLoop: repetitions
 };
 
 HMODULE g_dll = nullptr;
@@ -86,6 +89,13 @@ void worker() {
                 if (id < 0) log::debug("play %s failed (not in the workspace?)", c.event.c_str());
                 break;
             }
+            case Op::PlayLoop: {
+                if (!g_api.ws_is_connected()) break;
+                const int id = g_api.play_loop(c.event.c_str(), -1, c.intensity, c.duration, c.angle_x, c.offset_y,
+                                               c.interval, c.max_count);
+                if (id < 0) log::debug("loop %s failed (not in the workspace?)", c.event.c_str());
+                break;
+            }
             case Op::Stop:
                 g_api.stop_by_event_id(c.event.c_str());
                 break;
@@ -117,6 +127,7 @@ bool start(const std::wstring& dll_path, const std::string& app_id, const std::s
     ok &= resolve(g_api.ws_is_connected, "wsIsConnected");
     ok &= resolve(g_api.play_param, "playParam");
     ok &= resolve(g_api.stop_by_event_id, "stopByEventId");
+    ok &= resolve(g_api.play_loop, "playLoop");
     ok &= resolve(g_api.stop_all, "stopAll");
     if (!ok) {
         FreeLibrary(g_dll);
@@ -179,6 +190,14 @@ std::string event_id(const char* name) {
 void play(const char* event, float intensity, float duration, float angle_x, float offset_y) {
     if (intensity <= 0.0f) return;
     push({Op::Play, event_id(event), intensity, duration, angle_x, offset_y});
+}
+
+void play_loop(const char* event, float intensity, int interval_ms, int max_count) {
+    if (intensity <= 0.0f) return;
+    Command c{Op::PlayLoop, event_id(event), intensity, 1.0f, 0.0f, 0.0f};
+    c.interval = interval_ms;
+    c.max_count = max_count;
+    push(std::move(c));
 }
 
 void stop(const char* event) { push({Op::Stop, event_id(event), 0, 0, 0, 0}); }

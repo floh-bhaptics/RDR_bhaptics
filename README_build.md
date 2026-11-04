@@ -16,7 +16,7 @@ set. `registryAndInit` gets an empty string as its third parameter (no default p
 | Event (workspace name) | When |
 |---|---|
 | `RecoilPistol_R/_L`, `RecoilRifle_R/_L`, `RecoilShotgun_R/_L` | a round leaves the clip (pistols and revolvers / repeaters, rifles, sniper rifles / shotguns) |
-| `RecoilRifle_TwoHanded_R/_L`, `RecoilShotgun_TwoHanded_R/_L` | the same, long guns with RDRVR's two-handed hold on (`[Hands] TwoHanded`) |
+| `RecoilRifle_TwoHanded_R/_L`, `RecoilShotgun_TwoHanded_R/_L` | the same, long guns with RDRVR's two-handed hold on (`[Hands] TwoHanded`); never for the Sawed-off or a shot from cover |
 | `BowRelease_R/_L`, `Throw_R/_L` | an arrow, a thrown weapon |
 | `RecoilTurret` | firing a Gatling or Browning (re-played every 110 ms while firing) |
 | `RecoilCannon` | firing a cannon (at most every 1.5 s) |
@@ -27,15 +27,15 @@ set. `registryAndInit` gets an empty string as its third parameter (no default p
 | `Heartbeat` | low health, faster as it drops; also once at full strength when the bHaptics Player connects |
 | `Heal` | a large health rise at once (medicine) |
 | `Death` | the player dies |
-| `DeadeyeStart`, `DeadeyePulse`, `DeadeyeEnd` | Dead Eye |
+| `DeadeyeStart`, `DeadeyePulse`, `DeadeyeEnd` | Dead Eye; the pulse follows the game's heartbeat sound: one at the start, then every 1360 ms down to half the meter, then faster to 550 ms at an empty meter (`[Deadeye]`) |
 | `HorseTrot`, `HorseGallop` | riding, in step with the horse's speed |
 | `OnFire`, `WaterEnter` | burning, wading in |
-| `Draw_R/_L`, `Holster_R/_L` | a sidearm (pistol, revolver, knife, thrown weapon) drawn / put away at the hip (not on mounted guns) |
+| `Draw_R/_L`, `Holster_R/_L` | a sidearm drawn / put away at the hip (not on mounted guns): pistols and revolvers on the gun side, the knife, thrown weapons and the lasso on the other hip |
 | `Draw_Back_R/_L`, `Holster_Back_R/_L` | the same for long guns (rifles, repeaters, shotguns incl. the sawed-off) and the bow, from / to the back |
 | `Player_Jump`, `Player_Land` | jumping; landing after at least `[Movement] MinAirMs` in the air, stronger the longer the fall (on foot only) |
 | `HorseMount`, `HorseDismount` | getting on / off a horse |
 | `Whistle` | whistling for the horse |
-| `Rain_Splash_1` .. `Rain_Splash_4` | rain or storm outdoors: a random one, at a random angle (0-360), every 100-500 ms (`[Rain]`); stronger in a storm |
+| `Rain_Splash` | a loop event (`playLoop`): started when rain or a storm begins outdoors, stopped (`stopByEventId`) when it ends; a storm restarts it stronger (`[Rain]`) |
 
 The names are CamelCase for readability; the plugin lowercases them before calling the SDK, so create them in
 the portal in lowercase (`RecoilPistol_R` → `recoilpistol_r`).
@@ -66,7 +66,7 @@ The post-build event:
 
 ## Version
 
-`src/version.h` (1.1.1): the log's first line and the `.red`'s file properties (`src/RDR_bhaptics.rc`). RedHook
+`src/version.h` (1.2.1): the log's first line and the `.red`'s file properties (`src/RDR_bhaptics.rc`). RedHook
 reads no version from plugins.
 
 ## Code

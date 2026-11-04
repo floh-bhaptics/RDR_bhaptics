@@ -4,7 +4,6 @@
 
 #include <cmath>
 #include <cstring>
-#include <random>
 
 #include "haptics.h"
 #include "log.h"
@@ -55,7 +54,7 @@ constexpr const char* kLand = "Player_Land";
 constexpr const char* kMount = "HorseMount";
 constexpr const char* kDismount = "HorseDismount";
 constexpr const char* kWhistle = "Whistle";
-constexpr const char* kRainSplash[4] = {"Rain_Splash_1", "Rain_Splash_2", "Rain_Splash_3", "Rain_Splash_4"};
+constexpr const char* kRain = "Rain_Splash";  // 1.2.0: a loop event, started when rain begins, stopped when it ends
 }  // namespace ev
 
 enum class WeaponClass { None, Pistol, Rifle, Shotgun, Bow, Thrown, Turret, Melee };
@@ -127,6 +126,9 @@ struct Repeater {
     void reset() { next_ms = 0; }
 };
 
+// The rain loop's repetitions: playLoop needs a count; this many is hours of rain, and it is stopped when the rain is.
+constexpr int kRainLoopCount = 100000;
+
 // ---- state carried from tick to tick
 Config g_cfg;
 
@@ -140,6 +142,12 @@ float g_clip = -1.0f;
 bool g_reloading = false;
 bool g_throwing = false;
 bool g_deadeye = false;
+// 1.2.1: the Dead Eye meter
+float g_deadeye_max = 0.0f;        // the highest meter value seen (a full meter; it grows with the game's upgrades)
+float g_deadeye_last = -1.0f;      // the meter at the last change seen during this Dead Eye
+uint64_t g_deadeye_start = 0;      // when this Dead Eye began
+uint64_t g_deadeye_moved = 0;      // when the meter last changed during it
+float g_deadeye_start_ratio = 1.0f;
 bool g_in_water = false;
 bool g_suppressed = false;  // paused / cutscene last tick
 // 1.1.0
@@ -153,13 +161,15 @@ uint64_t g_airborne_since = 0;  // 0: on the ground
 bool g_riding = false;
 bool g_whistling = false;
 
-Repeater g_heartbeat, g_deadeye_pulse, g_horse, g_fire, g_turret, g_rain;
-std::mt19937 g_rng{std::random_device{}()};
-
-int rand_int(int lo, int hi) { return std::uniform_int_distribution<int>(lo, hi)(g_rng); }
-float rand_float(float lo, float hi) { return std::uniform_real_distribution<float>(lo, hi)(g_rng); }
+Repeater g_heartbeat, g_deadeye_pulse, g_horse, g_fire, g_turret;
+// 1.2.0: the rain loop
+float g_rain_level = 0.0f;       // the intensity the running loop was started with, 0: not running
+uint64_t g_rain_change_since = 0;  // when the wanted level first differed from the running one (debounce)
 
 int arm() { return g_cfg.left_handed ? 1 : 0; }
+
+// The player in cover (ACTOR::IS_ACTOR_USING_COVER; RDRVR reads the same native for its cover state)
+bool player_in_cover(Actor a) { return ACTOR::IS_ACTOR_USING_COVER(a) != 0; }
 
 float as_float(int bits) {
     float f;
@@ -205,7 +215,10 @@ void reset_baseline() {
     g_horse.reset();
     g_fire.reset();
     g_turret.reset();
-    g_rain.reset();
+    // The rain loop: stop_all (pause, cutscene, death) has already stopped it; a player change has not.
+    if (g_rain_level > 0.0f) haptics::stop(ev::kRain);
+    g_rain_level = 0.0f;
+    g_rain_change_since = 0;
     g_airborne_since = 0;
 }
 
@@ -301,9 +314,14 @@ void weapon(uint64_t now) {
         const WeaponModel moved = drawn ? w : g_weapon;
         const WeaponClass mc = classify(moved);
         const bool back = mc == WeaponClass::Rifle || mc == WeaponClass::Shotgun || mc == WeaponClass::Bow;
-        haptics::play(back ? (drawn ? ev::kDrawBack[a] : ev::kHolsterBack[a]) : (drawn ? ev::kDraw[a] : ev::kHolster[a]),
+        // 1.2.0: the knife, the thrown weapons and the lasso hang on the other hip (the left one when right-handed)
+        const bool off_hip = mc == WeaponClass::Thrown || moved == WEAPON_MELEE_Knife || moved == WEAPON_LASSO_Lasso;
+        const int side = off_hip ? 1 - a : a;
+        haptics::play(back ? (drawn ? ev::kDrawBack[side] : ev::kHolsterBack[side])
+                           : (drawn ? ev::kDraw[side] : ev::kHolster[side]),
                       g_cfg.movement);
-        log::debug("%s%s (weapon %d)", drawn ? "draw" : "holster", back ? " back" : "", static_cast<int>(moved));
+        log::debug("%s%s (weapon %d, %s)", drawn ? "draw" : "holster", back ? " back" : "", static_cast<int>(moved),
+                   side ? "left" : "right");
     }
 
     if (g_baseline && w == g_weapon && !on_turret) {
@@ -313,18 +331,23 @@ void weapon(uint64_t now) {
         const float fired = g_clip - clip;
         if (fired >= 1.0f && !reloading) {
             const float k = clampf(0.8f + 0.2f * (fired - 1.0f), 0.8f, 1.0f) * g_cfg.recoil;  // both barrels: stronger
+            // 1.2.0: one-handed recoil for the Sawed-off (fired from one hand) and for any shot from cover (blind fire
+            // and peeking, where long guns aren't held two-handed)
+            const bool in_cover = player_in_cover(g_player);
+            const bool two = g_cfg.two_handed && w != WEAPON_SHOTGUN_SawedOff && !in_cover;
             switch (cls) {
                 case WeaponClass::Pistol: haptics::play(ev::kRecoilPistol[a], k); break;
                 case WeaponClass::Rifle:
-                    haptics::play(g_cfg.two_handed ? ev::kRecoilRifleTwoHanded[a] : ev::kRecoilRifle[a], k);
+                    haptics::play(two ? ev::kRecoilRifleTwoHanded[a] : ev::kRecoilRifle[a], k);
                     break;
-                case WeaponClass::Shotgun:  // the Sawed-off too: RDRVR gives it the Double-barrel's foregrip
-                    haptics::play(g_cfg.two_handed ? ev::kRecoilShotgunTwoHanded[a] : ev::kRecoilShotgun[a], k);
+                case WeaponClass::Shotgun:
+                    haptics::play(two ? ev::kRecoilShotgunTwoHanded[a] : ev::kRecoilShotgun[a], k);
                     break;
                 case WeaponClass::Bow: haptics::play(ev::kBow[a], k); break;
                 default: break;
             }
-            log::debug("shot: weapon %d class %d, clip %.0f -> %.0f", static_cast<int>(w), static_cast<int>(cls), g_clip, clip);
+            log::debug("shot: weapon %d class %d, clip %.0f -> %.0f, %s%s", static_cast<int>(w), static_cast<int>(cls), g_clip,
+                       clip, two ? "two-handed" : "one-handed", in_cover ? " (cover)" : "");
         }
         if (reloading && !g_reloading) haptics::play(ev::kReload[a], g_cfg.recoil);
         if (cls == WeaponClass::Thrown && throwing && !g_throwing) haptics::play(ev::kThrow[a], g_cfg.recoil);
@@ -348,18 +371,74 @@ void weapon(uint64_t now) {
     g_on_turret = on_turret;
 }
 
+// The Dead Eye meter (ACTOR::GET_PLAYER_DEADEYE_POINTS). The SDK declares an int return; like GET_LAST_DAMAGE it may
+// really be a float, so a value too large for points is read as a float's bits.
+float deadeye_points() {
+    const int raw = ACTOR::GET_PLAYER_DEADEYE_POINTS(g_player);
+    if (raw > 0x01000000 || raw < -0x01000000) {
+        const float f = as_float(raw);
+        return std::isfinite(f) && f >= 0.0f ? f : 0.0f;
+    }
+    return raw > 0 ? static_cast<float>(raw) : 0.0f;
+}
+
+// How full the meter is now during Dead Eye, 0..1. From the meter against the fullest it has been; if the meter
+// does not move (the native says nothing useful), from the time since the start: a full meter drains in
+// [Deadeye] FullDrainMs (measured: 18 heartbeats, about 19.7 s).
+float deadeye_ratio(uint64_t now) {
+    const float p = deadeye_points();
+    if (p != g_deadeye_last) {
+        g_deadeye_last = p;
+        g_deadeye_moved = now;
+    }
+    const bool meter_alive = g_deadeye_max > 0.0f && now - g_deadeye_moved < 1500;
+    if (meter_alive) return clampf(p / g_deadeye_max, 0.0f, 1.0f);
+    const float spent = static_cast<float>(now - g_deadeye_start) / static_cast<float>(g_cfg.deadeye_full_drain_ms);
+    return clampf(g_deadeye_start_ratio - spent, 0.0f, 1.0f);
+}
+
+// The pause to the next heartbeat at meter `ratio`, like the game's own heartbeat sound: PulseSlowMs (1360) down to
+// SpeedUpBelow (half the meter), then shorter in a straight line to PulseFastMs (550) at an empty meter.
+uint64_t deadeye_interval(float ratio) {
+    const float slow = static_cast<float>(g_cfg.deadeye_pulse_slow_ms), fast = static_cast<float>(g_cfg.deadeye_pulse_fast_ms);
+    const float below = g_cfg.deadeye_speed_up_below;
+    if (ratio >= below || below <= 0.0f) return static_cast<uint64_t>(slow);
+    return static_cast<uint64_t>(fast + (slow - fast) * (ratio / below));
+}
+
 void deadeye(uint64_t now) {
     const bool on = ACTOR::IS_PLAYER_DEADEYE(g_player);
+    if (!on) {
+        // the meter outside Dead Eye: its fullest value is the 100% the drain is measured against
+        const float p = deadeye_points();
+        if (p > g_deadeye_max) g_deadeye_max = p;
+    }
     if (g_baseline) {
         if (on && !g_deadeye) {
+            const float p = deadeye_points();
+            if (p > g_deadeye_max) g_deadeye_max = p;
+            g_deadeye_start = now;
+            g_deadeye_moved = now;
+            g_deadeye_last = p;
+            g_deadeye_start_ratio = g_deadeye_max > 0.0f ? clampf(p / g_deadeye_max, 0.0f, 1.0f) : 1.0f;
             haptics::play(ev::kDeadeyeStart, g_cfg.deadeye);
-            g_deadeye_pulse.due(now, 700);  // the start effect first, the pulse after it
+            // the game's first heartbeat comes with the start: the first pulse at once, the next after the interval
+            haptics::play(ev::kDeadeyePulse, g_cfg.deadeye);
+            g_deadeye_pulse.next_ms = now + deadeye_interval(g_deadeye_start_ratio);
+            log::debug("deadeye start: meter %.2f of %.2f (%.0f%%)", p, g_deadeye_max, g_deadeye_start_ratio * 100.0f);
         } else if (!on && g_deadeye) {
             haptics::stop(ev::kDeadeyePulse);
             haptics::play(ev::kDeadeyeEnd, g_cfg.deadeye);
         }
     }
-    if (on && g_deadeye_pulse.due(now, 1000)) haptics::play(ev::kDeadeyePulse, g_cfg.deadeye);
+    if (on && g_deadeye && now >= g_deadeye_pulse.next_ms) {
+        const float r = deadeye_ratio(now);
+        const uint64_t interval = deadeye_interval(r);
+        haptics::play(ev::kDeadeyePulse, g_cfg.deadeye);
+        g_deadeye_pulse.next_ms = now + interval;
+        log::debug("deadeye pulse: meter %.0f%% (%s), next in %llu ms", r * 100.0f,
+                   g_deadeye_max > 0.0f && now - g_deadeye_moved < 1500 ? "meter" : "time", static_cast<unsigned long long>(interval));
+    }
     g_deadeye = on;
 }
 
@@ -430,23 +509,38 @@ void movement(uint64_t now) {
     g_on_ground = on_ground;
 }
 
-// Rain: while it rains (or storms) and the player is outdoors, a random one of the tiny splash patterns, at a random
-// angle around the body, after a random pause.
+// Rain (1.2.0): one looping event while it rains (or storms) and the player is outdoors. Started when the rain begins,
+// stopped when it ends; a storm restarts it stronger. A change only counts after it held for [Rain] DebounceMs, so a
+// doorway or a flickering outdoors flag doesn't start and stop the loop every few frames.
 void rain(uint64_t now) {
-    if (g_cfg.rain <= 0.0f) return;
-    const Weather w = WEATHER::GET_WEATHER();
-    const bool wet = w == WEATHER_RAINY || w == WEATHER_STORMY;
-    const bool outdoors = !g_cfg.rain_outdoors_only || ENTITY::IS_ACTOR_OUTDOORS(g_player) != 0;
-    if (!wet || !outdoors || g_in_water) {
-        g_rain.reset();
+    float want = 0.0f;
+    if (g_cfg.rain > 0.0f && !g_in_water) {
+        const Weather w = WEATHER::GET_WEATHER();
+        const bool outdoors = !g_cfg.rain_outdoors_only || ENTITY::IS_ACTOR_OUTDOORS(g_player) != 0;
+        if (outdoors && w == WEATHER_STORMY) want = 1.0f * g_cfg.rain;
+        else if (outdoors && w == WEATHER_RAINY) want = 0.7f * g_cfg.rain;
+    }
+    if (want == g_rain_level) {
+        g_rain_change_since = 0;
         return;
     }
-    if (!g_rain.due(now, static_cast<uint64_t>(rand_int(g_cfg.rain_min_ms, g_cfg.rain_max_ms)))) return;
-    const float k = (w == WEATHER_STORMY ? 1.0f : 0.7f) * g_cfg.rain;
-    haptics::play(ev::kRainSplash[rand_int(0, 3)], k, 1.0f, rand_float(0.0f, 360.0f), 0.0f);
+    if (g_rain_change_since == 0) g_rain_change_since = now;
+    if (now - g_rain_change_since < g_cfg.rain_debounce_ms) return;
+    g_rain_change_since = 0;
+
+    if (g_rain_level > 0.0f) haptics::stop(ev::kRain);
+    if (want > 0.0f) haptics::play_loop(ev::kRain, want, g_cfg.rain_loop_interval_ms, kRainLoopCount);
+    log::debug("rain %s (intensity %.2f)", want > 0.0f ? (g_rain_level > 0.0f ? "changed" : "on") : "off", want);
+    g_rain_level = want;
 }
 
 }  // namespace
+
+void on_reconnect() {
+    // a restarted bHaptics Player has none of our loops running: the rain starts again on the next tick it rains
+    g_rain_level = 0.0f;
+    g_rain_change_since = 0;
+}
 
 void init(const Config& cfg) {
     g_cfg = cfg;

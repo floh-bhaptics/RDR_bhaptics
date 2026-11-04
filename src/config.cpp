@@ -100,11 +100,21 @@ Config load_config(const std::wstring& dir, const std::wstring& game_dir) {
     c.gallop_speed = read_float(ini, L"Horse", L"GallopSpeed", c.gallop_speed);
 
     c.min_air_ms = static_cast<uint64_t>(read_float(ini, L"Movement", L"MinAirMs", static_cast<float>(c.min_air_ms)));
-    c.rain_min_ms = static_cast<int>(read_float(ini, L"Rain", L"MinPauseMs", static_cast<float>(c.rain_min_ms)));
-    c.rain_max_ms = static_cast<int>(read_float(ini, L"Rain", L"MaxPauseMs", static_cast<float>(c.rain_max_ms)));
-    if (c.rain_min_ms < 20) c.rain_min_ms = 20;
-    if (c.rain_max_ms < c.rain_min_ms) c.rain_max_ms = c.rain_min_ms;
+    c.rain_loop_interval_ms =
+        static_cast<int>(read_float(ini, L"Rain", L"LoopIntervalMs", static_cast<float>(c.rain_loop_interval_ms)));
+    if (c.rain_loop_interval_ms < 0) c.rain_loop_interval_ms = 0;
+    c.rain_debounce_ms =
+        static_cast<uint64_t>(read_float(ini, L"Rain", L"DebounceMs", static_cast<float>(c.rain_debounce_ms)));
     c.rain_outdoors_only = read_bool(ini, L"Rain", L"OutdoorsOnly", c.rain_outdoors_only);
+
+    auto read_ms = [&](const wchar_t* key, uint64_t def, uint64_t min) {
+        const float v = read_float(ini, L"Deadeye", key, static_cast<float>(def));
+        return v < static_cast<float>(min) ? min : static_cast<uint64_t>(v);
+    };
+    c.deadeye_pulse_slow_ms = read_ms(L"PulseSlowMs", c.deadeye_pulse_slow_ms, 200);
+    c.deadeye_pulse_fast_ms = read_ms(L"PulseFastMs", c.deadeye_pulse_fast_ms, 200);
+    c.deadeye_full_drain_ms = read_ms(L"FullDrainMs", c.deadeye_full_drain_ms, 1000);
+    c.deadeye_speed_up_below = read_float(ini, L"Deadeye", L"SpeedUpBelow", c.deadeye_speed_up_below);
 
     // the hand: our ini wins, then RDRVR's user ini (its menu), then its shipped ini
     std::wstring hand = read_str(ini, L"Hands", L"Hand", L"Auto");

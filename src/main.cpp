@@ -69,6 +69,7 @@ void script_main() {
                 // one heartbeat: the mod is loaded and talking to the Player (again after a Player restart). Full
                 // strength, whatever [Intensity] Heartbeat says, so it always confirms.
                 if (c) rdrbh::haptics::play("Heartbeat", 1.0f);
+                if (c) rdrbh::game::on_reconnect();
             }
             was_connected = c;
         }

@@ -10,5 +10,7 @@ namespace rdrbh::game {
 
 void init(const Config& cfg);
 void tick(uint64_t now_ms);
+// The bHaptics Player (re)connected: loops it lost (the rain) are started again.
+void on_reconnect();
 
 }  // namespace rdrbh::game
