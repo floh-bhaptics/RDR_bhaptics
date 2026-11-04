@@ -58,8 +58,9 @@ Visual Studio 2022 (v143), open `RDR_bhaptics.sln`, build `Release|x64`.
 The post-build event:
 
 - `tools\postbuild_zip.ps1` writes `bin\<Configuration>\RDR_bhaptics.zip`, ready to unpack into the game folder.
-- `tools\deploy_game.ps1` copies the mod into the game folder for testing: the `.red` and the DLL are replaced, the
-  ini only copied when there is none yet (so your AppId / ApiKey stay). It runs only when the `DeployToGame`
+- `tools\deploy_game.ps1` copies all mod files into the game folder for testing: the `.red`, the DLL and the ini,
+  replaced on every build (the replaced ini is kept as `RDR_bhaptics.ini.bak`, so settings changed in the game
+  folder, e.g. `DebugLog=1`, belong in `config\RDR_bhaptics.ini` instead). It runs only when the `DeployToGame`
   property is `true` (the default) and `RdrGameDir` contains `RDR.exe`, so elsewhere it is skipped. Set either one as
   an environment variable or with `msbuild /p:DeployToGame=false` to change it. A failed copy (the game still
   running) is a warning, not a failed build.
